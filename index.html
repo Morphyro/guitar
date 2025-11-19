@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Guitarrista Guitar Hero</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background: linear-gradient(to bottom, #0a0a1a, #1a0a2a);
+            font-family: Arial, sans-serif;
+        }
+        #canvas {
+            display: block;
+            width: 100%;
+            height: 100vh;
+        }
+        #controls {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            background: rgba(0,0,0,0.5);
+            padding: 15px;
+            border-radius: 10px;
+            font-size: 14px;
+        }
+        button {
+            margin: 5px;
+            padding: 8px 15px;
+            background: #ff1744;
+            border: none;
+            color: white;
+            border-radius: 5px;
+            cursor: pointer;
+            font-weight: bold;
+        }
+        button:hover {
+            background: #ff4569;
+        }
+    </style>
+</head>
+<body>
+    <div id="controls">
+        <div><strong>🎸 Guitarrista Guitar Hero</strong></div>
+        <button onclick="changeAnimation('idle')">Idle</button>
+        <button onclick="changeAnimation('play')">Tocar</button>
+        <button onclick="changeAnimation('solo')">Solo</button>
+    </div>
+    <canvas id="canvas"></canvas>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="debug.js"></script>
+    <script>
+        let scene, camera, renderer, guitarist, guitar, leftArm, rightArm, leftForearm, rightForearm;
+        let animationState = 'play';
+        let time = 0;
+        
+        // Controles de câmera
+        let cameraControls = {
+            isDragging: false,
+            previousMousePosition: { x: 0, y: 0 },
+            spherical: { radius: 5.5, theta: -0.785, phi: 0.785 }, // Calculado para posição inicial (-1.5, 1.5, 5)
+            target: new THREE.Vector3(-0.5, 1.5, 0),
+            minDistance: 2,
+            maxDistance: 15
+        };
+        
+        // Função para calcular coordenadas esféricas a partir de posição cartesiana
+        function calculateSphericalFromPosition(pos, target) {
+            const direction = new THREE.Vector3().subVectors(pos, target);
+            const radius = direction.length();
+            const theta = Math.atan2(direction.z, direction.x);
+            const phi = Math.acos(direction.y / radius);
+            return { radius, theta, phi };
+        }
+
+        function init() {
+            // Scene
+            scene = new THREE.Scene();
+            scene.fog = new THREE.Fog(0x0a0a1a, 10, 50);
+
+            // Camera - reposicionada um pouco para o lado
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            
+            // Posição inicial da câmera
+            const initialPos = new THREE.Vector3(-1.5, 1.5, 5);
+            const spherical = calculateSphericalFromPosition(initialPos, cameraControls.target);
+            cameraControls.spherical = spherical;
+            
+            // Inicializar posição da câmera usando coordenadas esféricas
+            updateCameraPosition();
+
+            // Renderer
+            renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('canvas'), antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+            // Lights
+            const ambientLight = new THREE.AmbientLight(0x404040, 0.5);
+            scene.add(ambientLight);
+
+            const spotLight1 = new THREE.SpotLight(0xff0080, 1.5);
+            spotLight1.position.set(-5, 8, 5);
+            spotLight1.castShadow = true;
+            spotLight1.angle = Math.PI / 6;
+            scene.add(spotLight1);
+
+            const spotLight2 = new THREE.SpotLight(0x00ffff, 1.5);
+            spotLight2.position.set(5, 8, 5);
+            spotLight2.castShadow = true;
+            spotLight2.angle = Math.PI / 6;
+            scene.add(spotLight2);
+
+            const backLight = new THREE.PointLight(0xff6600, 2);
+            backLight.position.set(0, 5, -5);
+            scene.add(backLight);
+
+            // Floor
+            const floorGeometry = new THREE.PlaneGeometry(20, 20);
+            const floorMaterial = new THREE.MeshStandardMaterial({ 
+                color: 0x1a1a2e,
+                roughness: 0.8,
+                metalness: 0.2
+            });
+            const floor = new THREE.Mesh(floorGeometry, floorMaterial);
+            floor.rotation.x = -Math.PI / 2;
+            floor.receiveShadow = true;
+            scene.add(floor);
+
+            // Create Guitarist
+            createGuitarist();
+
+            // Stage particles
+            createParticles();
+
+            // Window resize
+            window.addEventListener('resize', onWindowResize);
+            
+            // Controles de mouse
+            setupCameraControls();
+
+            // Inicializar painel de debug
+            if (window.createDebugPanel) {
+                createDebugPanel();
+            }
+
+            animate();
+        }
+        
+        function setupCameraControls() {
+            const canvas = document.getElementById('canvas');
+            
+            // Mouse down - iniciar arrasto
+            canvas.addEventListener('mousedown', (event) => {
+                cameraControls.isDragging = true;
+                cameraControls.previousMousePosition = {
+                    x: event.clientX,
+                    y: event.clientY
+                };
+                canvas.style.cursor = 'grabbing';
+            });
+            
+            // Mouse move - girar câmera
+            canvas.addEventListener('mousemove', (event) => {
+                if (!cameraControls.isDragging) return;
+                
+                const deltaX = event.clientX - cameraControls.previousMousePosition.x;
+                const deltaY = event.clientY - cameraControls.previousMousePosition.y;
+                
+                // Rotação horizontal (theta)
+                cameraControls.spherical.theta -= deltaX * 0.01;
+                
+                // Rotação vertical (phi) - limitar para não virar de cabeça para baixo
+                cameraControls.spherical.phi += deltaY * 0.01;
+                cameraControls.spherical.phi = Math.max(0.1, Math.min(Math.PI - 0.1, cameraControls.spherical.phi));
+                
+                updateCameraPosition();
+                
+                cameraControls.previousMousePosition = {
+                    x: event.clientX,
+                    y: event.clientY
+                };
+            });
+            
+            // Mouse up - parar arrasto
+            canvas.addEventListener('mouseup', () => {
+                cameraControls.isDragging = false;
+                canvas.style.cursor = 'grab';
+            });
+            
+            // Mouse leave - parar arrasto se sair da tela
+            canvas.addEventListener('mouseleave', () => {
+                cameraControls.isDragging = false;
+                canvas.style.cursor = 'grab';
+            });
+            
+            // Scroll - zoom in/out
+            canvas.addEventListener('wheel', (event) => {
+                event.preventDefault();
+                
+                const zoomSpeed = 0.1;
+                if (event.deltaY > 0) {
+                    // Zoom out
+                    cameraControls.spherical.radius += zoomSpeed;
+                } else {
+                    // Zoom in
+                    cameraControls.spherical.radius -= zoomSpeed;
+                }
+                
+                // Limitar distância
+                cameraControls.spherical.radius = Math.max(
+                    cameraControls.minDistance,
+                    Math.min(cameraControls.maxDistance, cameraControls.spherical.radius)
+                );
+                
+                updateCameraPosition();
+            });
+            
+            // Cursor padrão
+            canvas.style.cursor = 'grab';
+        }
+        
+        function updateCameraPosition() {
+            // Converter coordenadas esféricas para cartesianas
+            const x = cameraControls.target.x + cameraControls.spherical.radius * 
+                      Math.sin(cameraControls.spherical.phi) * 
+                      Math.cos(cameraControls.spherical.theta);
+            const y = cameraControls.target.y + cameraControls.spherical.radius * 
+                      Math.cos(cameraControls.spherical.phi);
+            const z = cameraControls.target.z + cameraControls.spherical.radius * 
+                      Math.sin(cameraControls.spherical.phi) * 
+                      Math.sin(cameraControls.spherical.theta);
+            
+            camera.position.set(x, y, z);
+            camera.lookAt(cameraControls.target);
+        }
+
+        function createGuitarist() {
+            guitarist = new THREE.Group();
+
+            // Body
+            const bodyGeometry = new THREE.CylinderGeometry(0.37, 0.32, 1.2, 8);
+            const bodyMaterial = new THREE.MeshStandardMaterial({ color: 0x2a2a3e });
+            const body = new THREE.Mesh(bodyGeometry, bodyMaterial);
+            body.position.y = 1.5;
+            body.castShadow = true;
+            guitarist.add(body);
+
+            // Head
+            const headGeometry = new THREE.SphereGeometry(0.25, 16, 16);
+            const headMaterial = new THREE.MeshStandardMaterial({ color: 0xffdbac });
+            const head = new THREE.Mesh(headGeometry, headMaterial);
+            head.position.y = 2.4;
+            head.castShadow = true;
+            guitarist.add(head);
+
+            // Hair
+            const hairGeometry = new THREE.SphereGeometry(0.28, 16, 16);
+            const hairMaterial = new THREE.MeshStandardMaterial({ color: 0x1a1a1a });
+            const hair = new THREE.Mesh(hairGeometry, hairMaterial);
+            hair.position.y = 2.5;
+            hair.scale.y = 0.8;
+            hair.castShadow = true;
+            guitarist.add(hair);
+
+            // Left Arm
+            leftArm = new THREE.Group();
+            const leftArmGeometry = new THREE.CylinderGeometry(0.08, 0.08, 0.5, 8);
+            const armMaterial = new THREE.MeshStandardMaterial({ color: 0xffdbac });
+            const leftArmMesh = new THREE.Mesh(leftArmGeometry, armMaterial);
+            leftArmMesh.position.y = -0.25;
+            leftArmMesh.castShadow = true;
+            leftArm.add(leftArmMesh);
+            
+            // Left Forearm - posicionado para alcançar o braço da guitarra com curvatura adequada
+            leftForearm = new THREE.Group();
+            const leftForearmGeometry = new THREE.CylinderGeometry(0.07, 0.08, 0.4, 8);
+            const leftForearmMesh = new THREE.Mesh(leftForearmGeometry, armMaterial);
+            leftForearmMesh.position.y = -0.15;
+            leftForearmMesh.castShadow = true;
+            leftForearm.add(leftForearmMesh);
+            leftForearm.position.y = -0.5;
+            leftForearm.rotation.x = -0.8;
+            leftForearm.rotation.z = 0.4;
+            leftForearm.rotation.y = 0.15;
+            leftArm.add(leftForearm);
+            
+            leftArm.position.set(-0.3, 1.8, 0.35);
+            guitarist.add(leftArm);
+
+            // Right Arm
+            rightArm = new THREE.Group();
+            const rightArmMesh = new THREE.Mesh(leftArmGeometry, armMaterial);
+            rightArmMesh.position.y = -0.25;
+            rightArmMesh.castShadow = true;
+            rightArm.add(rightArmMesh);
+            
+            // Right Forearm - posicionado para alcançar o corpo da guitarra com curvatura adequada
+            rightForearm = new THREE.Group();
+            const rightForearmGeometry = new THREE.CylinderGeometry(0.07, 0.08, 0.4, 8);
+            const rightForearmMesh = new THREE.Mesh(rightForearmGeometry, armMaterial);
+            rightForearmMesh.position.y = -0.15;
+            rightForearmMesh.castShadow = true;
+            rightForearm.add(rightForearmMesh);
+            rightForearm.position.y = -0.5;
+            rightForearm.rotation.x = -1;
+            rightForearm.rotation.z = -5.35;
+            rightForearm.rotation.y = 0.3;
+            rightArm.add(rightForearm);
+            
+            rightArm.position.set(0.3, 1.7, -0.05);
+            rightArm.rotation.z = 0.6;
+            rightArm.rotation.x = -0.3;
+            rightArm.rotation.y = -0.2;
+            guitarist.add(rightArm);
+
+            // Legs
+            const legGeometry = new THREE.CylinderGeometry(0.1, 0.1, 0.9, 8);
+            const legMaterial = new THREE.MeshStandardMaterial({ color: 0x1a1a2e });
+            
+            const leftLeg = new THREE.Mesh(legGeometry, legMaterial);
+            leftLeg.position.set(-0.15, 0.45, 0);
+            leftLeg.castShadow = true;
+            guitarist.add(leftLeg);
+
+            const rightLeg = new THREE.Mesh(legGeometry, legMaterial);
+            rightLeg.position.set(0.15, 0.45, 0);
+            rightLeg.castShadow = true;
+            guitarist.add(rightLeg);
+
+            // Guitar
+            guitar = new THREE.Group();
+            
+            // Guitar body
+            const guitarBodyGeometry = new THREE.BoxGeometry(0.5, 0.8, 0.1);
+            const guitarBodyMaterial = new THREE.MeshStandardMaterial({ 
+                color: 0xff1744,
+                metalness: 0.6,
+                roughness: 0.3
+            });
+            const guitarBody = new THREE.Mesh(guitarBodyGeometry, guitarBodyMaterial);
+            guitarBody.castShadow = true;
+            guitar.add(guitarBody);
+
+            // Guitar neck
+            const neckGeometry = new THREE.BoxGeometry(0.08, 1.2, 0.08);
+            const neckMaterial = new THREE.MeshStandardMaterial({ color: 0x3d2817 });
+            const neck = new THREE.Mesh(neckGeometry, neckMaterial);
+            neck.position.set(0, 0.9, 0);
+            neck.castShadow = true;
+            guitar.add(neck);
+
+            // Strings
+            for(let i = 0; i < 6; i++) {
+                const stringGeometry = new THREE.CylinderGeometry(0.003, 0.003, 1.7, 4);
+                const stringMaterial = new THREE.MeshStandardMaterial({ 
+                    color: 0xcccccc,
+                    metalness: 0.9
+                });
+                const string = new THREE.Mesh(stringGeometry, stringMaterial);
+                string.position.set(-0.075 + i * 0.02, 0.6, 0.05);
+                guitar.add(string);
+            }
+
+            guitar.position.set(0.2, 1.2, 0.35);
+            guitar.rotation.z = -1.2;
+            guitarist.add(guitar);
+
+            scene.add(guitarist);
+        }
+
+        function createParticles() {
+            const particlesGeometry = new THREE.BufferGeometry();
+            const particlesCount = 1000;
+            const positions = new Float32Array(particlesCount * 3);
+
+            for(let i = 0; i < particlesCount * 3; i++) {
+                positions[i] = (Math.random() - 0.5) * 20;
+            }
+
+            particlesGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+
+            const particlesMaterial = new THREE.PointsMaterial({
+                color: 0xffffff,
+                size: 0.02,
+                transparent: true,
+                opacity: 0.6
+            });
+
+            const particles = new THREE.Points(particlesGeometry, particlesMaterial);
+            scene.add(particles);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const timeSpeed = window.getAnimationParams ? window.getAnimationParams().timeSpeed : 1.0;
+            time += 0.016 * timeSpeed;
+
+            // Obter parâmetros de animação do debug ou usar valores padrão
+            const params = window.getAnimationParams ? window.getAnimationParams() : null;
+            
+            // Animations based on state Animação tocando a guitarra
+            if(animationState === 'play') {
+                if (params) {
+                    // Usar parâmetros do debug
+                    const p = params;
+                    
+                    // Posições dos braços
+                    rightArm.position.set(p.rightArm.position.x, p.rightArm.position.y, p.rightArm.position.z);
+                    leftArm.position.set(p.leftArm.position.x, p.leftArm.position.y, p.leftArm.position.z);
+                    rightForearm.position.set(p.rightForearm.position.x, p.rightForearm.position.y, p.rightForearm.position.z);
+                    leftForearm.position.set(p.leftForearm.position.x, p.leftForearm.position.y, p.leftForearm.position.z);
+                    
+                    // Rotações
+                    rightArm.rotation.z = p.rightArm.rotationZ.base + Math.sin(time * p.rightArm.rotationZ.speed) * p.rightArm.rotationZ.amplitude;
+                    rightArm.rotation.x = p.rightArm.rotationX.base + Math.sin(time * p.rightArm.rotationX.speed) * p.rightArm.rotationX.amplitude;
+                    rightArm.rotation.y = p.rightArm.rotationY.base + Math.sin(time * p.rightArm.rotationY.speed) * p.rightArm.rotationY.amplitude;
+                    
+                    rightForearm.rotation.x = p.rightForearm.rotationX.base + Math.sin(time * p.rightForearm.rotationX.speed) * p.rightForearm.rotationX.amplitude;
+                    rightForearm.rotation.z = p.rightForearm.rotationZ.base + Math.sin(time * p.rightForearm.rotationZ.speed) * p.rightForearm.rotationZ.amplitude;
+                    rightForearm.rotation.y = p.rightForearm.rotationY.base + Math.sin(time * p.rightForearm.rotationY.speed) * p.rightForearm.rotationY.amplitude;
+                    
+                    leftArm.rotation.z = p.leftArm.rotationZ.base + Math.sin(time * p.leftArm.rotationZ.speed) * p.leftArm.rotationZ.amplitude;
+                    leftArm.rotation.x = p.leftArm.rotationX.base + Math.sin(time * p.leftArm.rotationX.speed) * p.leftArm.rotationX.amplitude;
+                    leftArm.rotation.y = p.leftArm.rotationY.base + Math.sin(time * p.leftArm.rotationY.speed) * p.leftArm.rotationY.amplitude;
+                    
+                    leftForearm.rotation.x = p.leftForearm.rotationX.base + Math.sin(time * p.leftForearm.rotationX.speed) * p.leftForearm.rotationX.amplitude;
+                    leftForearm.rotation.z = p.leftForearm.rotationZ.base + Math.sin(time * p.leftForearm.rotationZ.speed) * p.leftForearm.rotationZ.amplitude;
+                    leftForearm.rotation.y = p.leftForearm.rotationY.base + Math.sin(time * p.leftForearm.rotationY.speed) * p.leftForearm.rotationY.amplitude;
+                    
+                    guitarist.rotation.y = Math.sin(time * p.body.rotationY.speed) * p.body.rotationY.amplitude;
+                    guitarist.position.y = Math.sin(time * p.body.positionY.speed) * p.body.positionY.amplitude;
+                    guitarist.rotation.x = Math.sin(time * p.body.rotationX.speed) * p.body.rotationX.amplitude;
+                    
+                    guitar.rotation.z = p.guitar.rotationZ.base + Math.sin(time * p.guitar.rotationZ.speed) * p.guitar.rotationZ.amplitude;
+                    guitar.rotation.y = p.guitar.rotationY.base + Math.sin(time * p.guitar.rotationY.speed) * p.guitar.rotationY.amplitude;
+                } else {
+                    // Valores padrão (fallback)
+                    rightArm.rotation.z = 0.6 + Math.sin(time * 0.5) * 0;
+                    rightArm.rotation.x = -0.3 + Math.sin(time * 8) * 0;
+                    rightArm.rotation.y = -0.2 + Math.sin(time * 8) * 0.05;
+                    
+                    rightForearm.rotation.x = -1 + Math.sin(time * 0) * 0;
+                    rightForearm.rotation.z = -5.35 + Math.sin(time * 0) * -4;
+                    rightForearm.rotation.y = 0.3 + Math.sin(time * 0) * 0.3;
+                    
+                    leftArm.rotation.z = 0.5 + Math.sin(time * 4) * 0.15;
+                    leftArm.rotation.x = -0.3 + Math.sin(time * 4) * 0;
+                    leftArm.rotation.y = 0.1 + Math.sin(time * 4) * 0.05;
+                    
+                    leftForearm.rotation.x = -0.8 + Math.sin(time * 4) * 0;
+                    leftForearm.rotation.z = 1 + Math.sin(time * 4) * 0.05;
+                    leftForearm.rotation.y = 1 + Math.sin(time * 4) * 0.03;
+                    
+                    guitarist.rotation.y = Math.sin(time * 2) * 0.1;
+                    guitarist.position.y = Math.sin(time * 3) * 0.05;
+                    
+                    guitar.rotation.z = -1.2 + Math.sin(time * 2) * 0.05;
+                }
+            } 
+            else if(animationState === 'solo') {
+                // Intense playing - variante mais intensa da animação "tocando"
+                rightArm.position.set(0.3, 1.7, -0.05);
+                rightForearm.position.set(0, -0.5, 0);
+                
+                rightArm.rotation.z = 0.6 + Math.sin(time * 0.5) * 0;
+                rightArm.rotation.x = -0.3 + Math.sin(time * 2) * 0;
+                rightArm.rotation.y = -0.2 + Math.sin(time * 4) * 0.05;
+                
+                rightForearm.rotation.x = -1 + Math.sin(time * 10) * 0;
+                rightForearm.rotation.z = -5.35 + Math.sin(time * 10) * 0;
+                rightForearm.rotation.y = 0.3 + Math.sin(time * 10) * 0.3;
+                
+                leftArm.rotation.z = 0.5 + Math.sin(time * 10) * 0.25;
+                leftArm.rotation.x = -0.3 + Math.sin(time * 10) * 0.15;
+                leftArm.rotation.y = 0.1 + Math.sin(time * 10) * 0.1;
+                
+                leftForearm.rotation.x = -0.55 + Math.sin(time * 10) * -0.6;
+                leftForearm.rotation.z = 1 + Math.sin(time * 10) * 0;
+                leftForearm.rotation.y = 1 + Math.sin(time * 10) * 0.5;
+                
+                guitarist.rotation.y = Math.sin(time * 4) * 0.2;
+                guitarist.position.y = Math.sin(time * 6) * 0.1;
+                guitarist.rotation.x = Math.sin(time * 3) * 0.05;
+                
+                guitar.rotation.z = -1.2 + Math.sin(time * 4) * 0.1;
+                guitar.rotation.y = Math.sin(time * 5) * 0.08;
+            }
+            else if(animationState === 'idle') {
+                // Subtle breathing - posição de descanso com respiração
+                rightArm.position.set(0.3, 1.7, -0.05);
+                rightForearm.position.set(0, -0.5, 0);
+                
+                rightArm.rotation.z = 0.6;
+                rightArm.rotation.x = -0.3;
+                rightArm.rotation.y = -0.2;
+                
+                rightForearm.rotation.x = -1;
+                rightForearm.rotation.z = -5.35;
+                rightForearm.rotation.y = 0.3;
+                
+                leftArm.rotation.z = 0.5;
+                leftArm.rotation.x = -0.3;
+                leftArm.rotation.y = 0.05;
+                
+                leftForearm.rotation.x = -0.7;
+                leftForearm.rotation.z = 0.35;
+                leftForearm.rotation.y = 0.15;
+                
+                guitarist.position.y = Math.sin(time * 2) * 0.02;
+                guitarist.rotation.y = Math.sin(time * 1.5) * 0.03;
+                
+                guitar.rotation.z = -1.2;
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        function changeAnimation(state) {
+            animationState = state;
+            if (window.setAnimationState) {
+                window.setAnimationState(state);
+            }
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        window.changeAnimation = changeAnimation;
+        init();
+    </script>
+</body>
+</html>
