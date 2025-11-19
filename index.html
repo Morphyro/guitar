@@ -47,6 +47,7 @@
         <button onclick="changeAnimation('idle')">Idle</button>
         <button onclick="changeAnimation('play')">Tocar</button>
         <button onclick="changeAnimation('solo')">Solo</button>
+        <button id="flyButton" onclick="toggleFlyMode()">Voar</button>
     </div>
     <canvas id="canvas"></canvas>
 
@@ -66,6 +67,20 @@
             minDistance: 2,
             maxDistance: 15
         };
+        
+        // Controles de movimento livre
+        let flyMode = false;
+        let keys = {
+            w: false,
+            a: false,
+            s: false,
+            d: false,
+            q: false, // Para baixo
+            e: false  // Para cima
+        };
+        let moveSpeed = 0.1;
+        let cameraPosition = new THREE.Vector3(-1.5, 1.5, 5);
+        let cameraDirection = new THREE.Vector3();
         
         // Função para calcular coordenadas esféricas a partir de posição cartesiana
         function calculateSphericalFromPosition(pos, target) {
@@ -141,6 +156,9 @@
             
             // Controles de mouse
             setupCameraControls();
+            
+            // Controles de teclado
+            setupKeyboardControls();
 
             // Inicializar painel de debug
             if (window.createDebugPanel) {
@@ -148,6 +166,48 @@
             }
 
             animate();
+        }
+        
+        function toggleFlyMode() {
+            flyMode = !flyMode;
+            const button = document.getElementById('flyButton');
+            if (flyMode) {
+                button.style.background = '#00ffff';
+                button.style.boxShadow = '0 0 10px rgba(0, 255, 255, 0.5)';
+                // Salvar posição atual da câmera
+                cameraPosition.copy(camera.position);
+            } else {
+                button.style.background = '';
+                button.style.boxShadow = '';
+                // Restaurar controles orbitais
+                const direction = new THREE.Vector3().subVectors(camera.position, cameraControls.target);
+                const spherical = calculateSphericalFromPosition(camera.position, cameraControls.target);
+                cameraControls.spherical = spherical;
+            }
+        }
+        
+        function setupKeyboardControls() {
+            // Teclas pressionadas
+            document.addEventListener('keydown', (event) => {
+                const key = event.key.toLowerCase();
+                if (key === 'w') keys.w = true;
+                if (key === 'a') keys.a = true;
+                if (key === 's') keys.s = true;
+                if (key === 'd') keys.d = true;
+                if (key === 'q') keys.q = true;
+                if (key === 'e') keys.e = true;
+            });
+            
+            // Teclas soltas
+            document.addEventListener('keyup', (event) => {
+                const key = event.key.toLowerCase();
+                if (key === 'w') keys.w = false;
+                if (key === 'a') keys.a = false;
+                if (key === 's') keys.s = false;
+                if (key === 'd') keys.d = false;
+                if (key === 'q') keys.q = false;
+                if (key === 'e') keys.e = false;
+            });
         }
         
         function setupCameraControls() {
@@ -170,14 +230,30 @@
                 const deltaX = event.clientX - cameraControls.previousMousePosition.x;
                 const deltaY = event.clientY - cameraControls.previousMousePosition.y;
                 
-                // Rotação horizontal (theta)
-                cameraControls.spherical.theta -= deltaX * 0.01;
-                
-                // Rotação vertical (phi) - limitar para não virar de cabeça para baixo
-                cameraControls.spherical.phi += deltaY * 0.01;
-                cameraControls.spherical.phi = Math.max(0.1, Math.min(Math.PI - 0.1, cameraControls.spherical.phi));
-                
-                updateCameraPosition();
+                if (flyMode) {
+                    // Modo voo - rotação livre da câmera
+                    const rotationSpeed = 0.003;
+                    const euler = new THREE.Euler(0, 0, 0, 'YXZ');
+                    euler.setFromQuaternion(camera.quaternion);
+                    
+                    euler.y -= deltaX * rotationSpeed;
+                    euler.x -= deltaY * rotationSpeed;
+                    
+                    // Limitar rotação vertical
+                    euler.x = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, euler.x));
+                    
+                    camera.quaternion.setFromEuler(euler);
+                } else {
+                    // Modo orbital - rotação ao redor do target
+                    // Rotação horizontal (theta) - INVERTIDO
+                    cameraControls.spherical.theta += deltaX * 0.01;
+                    
+                    // Rotação vertical (phi) - INVERTIDO - limitar para não virar de cabeça para baixo
+                    cameraControls.spherical.phi -= deltaY * 0.01;
+                    cameraControls.spherical.phi = Math.max(0.1, Math.min(Math.PI - 0.1, cameraControls.spherical.phi));
+                    
+                    updateCameraPosition();
+                }
                 
                 cameraControls.previousMousePosition = {
                     x: event.clientX,
@@ -197,9 +273,11 @@
                 canvas.style.cursor = 'grab';
             });
             
-            // Scroll - zoom in/out
+            // Scroll - zoom in/out (apenas no modo orbital)
             canvas.addEventListener('wheel', (event) => {
                 event.preventDefault();
+                
+                if (flyMode) return; // Desabilitar zoom no modo de voo
                 
                 const zoomSpeed = 0.1;
                 if (event.deltaY > 0) {
@@ -353,8 +431,8 @@
             neck.castShadow = true;
             guitar.add(neck);
 
-            // Strings
-            for(let i = 0; i < 6; i++) {
+            // Strings (4 cordas - removidas as duas de cima)
+            for(let i = 2; i < 6; i++) {
                 const stringGeometry = new THREE.CylinderGeometry(0.003, 0.003, 1.7, 4);
                 const stringMaterial = new THREE.MeshStandardMaterial({ 
                     color: 0xcccccc,
@@ -398,6 +476,44 @@
             requestAnimationFrame(animate);
             const timeSpeed = window.getAnimationParams ? window.getAnimationParams().timeSpeed : 1.0;
             time += 0.016 * timeSpeed;
+
+            // Movimento livre (modo voo)
+            if (flyMode) {
+                // Calcular direção da câmera
+                camera.getWorldDirection(cameraDirection);
+                cameraDirection.normalize();
+                
+                // Direção direita (perpendicular à direção da câmera)
+                const right = new THREE.Vector3();
+                right.crossVectors(cameraDirection, camera.up).normalize();
+                
+                // Direção para cima (usando o up da câmera)
+                const up = new THREE.Vector3();
+                up.copy(camera.up).normalize();
+                
+                // Movimento baseado nas teclas
+                const moveVector = new THREE.Vector3(0, 0, 0);
+                
+                if (keys.w) moveVector.add(cameraDirection); // Frente
+                if (keys.s) moveVector.sub(cameraDirection); // Trás
+                if (keys.a) moveVector.sub(right); // Esquerda
+                if (keys.d) moveVector.add(right); // Direita
+                if (keys.e) moveVector.add(up); // Cima
+                if (keys.q) moveVector.sub(up); // Baixo
+                
+                // Normalizar e aplicar velocidade
+                if (moveVector.length() > 0) {
+                    moveVector.normalize();
+                    moveVector.multiplyScalar(moveSpeed);
+                    cameraPosition.add(moveVector);
+                }
+                
+                // Atualizar posição da câmera
+                camera.position.copy(cameraPosition);
+            } else {
+                // Modo orbital - usar controles normais
+                updateCameraPosition();
+            }
 
             // Obter parâmetros de animação do debug ou usar valores padrão
             const params = window.getAnimationParams ? window.getAnimationParams() : null;
@@ -533,6 +649,7 @@
         }
 
         window.changeAnimation = changeAnimation;
+        window.toggleFlyMode = toggleFlyMode;
         init();
     </script>
 </body>
